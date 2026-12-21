@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, type ReactNode } from "react";
+import { useState, useEffect, useCallback, useRef, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import { bankRoute } from "@/lib/bank-url";
@@ -500,7 +500,7 @@ function SpanDetails({ entry, t }: { entry: LLMRequestEntry; t: TranslateFn }) {
 
 // Full trace view: fetches every call sharing the entry's trace_id and shows the
 // operation run as parent (header) → child LLM calls (waterfall) → details.
-function TraceDialog({
+export function TraceDialog({
   bankId,
   entry,
   open,
@@ -515,41 +515,46 @@ function TraceDialog({
   const router = useRouter();
   const [spans, setSpans] = useState<LLMRequestEntry[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState<"initial" | "refresh" | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const loadedEntry = useRef<LLMRequestEntry | null>(null);
 
   useEffect(() => {
-    if (!open || !entry) return;
+    if (!open || !entry) {
+      loadedEntry.current = null;
+      return;
+    }
     let cancelled = false;
+    const refreshing = loadedEntry.current === entry;
+    loadedEntry.current = entry;
+    // a refresh keeps the selected call
+    const show = (rows: LLMRequestEntry[]) => {
+      setSpans(rows);
+      setSelectedId((prev) => (refreshing && rows.some((r) => r.id === prev) ? prev : entry.id));
+    };
     const load = async () => {
       if (!entry.trace_id) {
-        setSpans([entry]);
-        setSelectedId(entry.id);
+        show([entry]);
         return;
       }
-      setLoading(true);
+      setLoading(refreshing ? "refresh" : "initial");
       try {
         const data = await client.listLLMRequests(bankId, { trace_id: entry.trace_id, limit: 500 });
         const rows = (data.items || [])
           .slice()
           .sort((a, b) => (a.started_at || "").localeCompare(b.started_at || ""));
-        if (!cancelled) {
-          setSpans(rows.length ? rows : [entry]);
-          setSelectedId(entry.id);
-        }
+        if (!cancelled) show(rows.length ? rows : [entry]);
       } catch {
-        if (!cancelled) {
-          setSpans([entry]);
-          setSelectedId(entry.id);
-        }
+        if (!cancelled && !refreshing) show([entry]);
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setLoading(null);
       }
     };
     load();
     return () => {
       cancelled = true;
     };
-  }, [open, entry, bankId]);
+  }, [open, entry, bankId, reloadKey]);
 
   const selected = spans.find((s) => s.id === selectedId) ?? entry;
   // The list carries only a preview of each call's input/output: load the selected
@@ -568,7 +573,7 @@ function TraceDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, bankId, selectedRequestId]);
+  }, [open, bankId, selectedRequestId, reloadKey]);
   const details = full && full.id === selected?.id ? full : selected;
   const startTimes = spans
     .map((s) => (s.started_at ? new Date(s.started_at).getTime() : NaN))
@@ -607,10 +612,22 @@ function TraceDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-5xl w-[92vw] h-[85vh] flex flex-col gap-3">
         <DialogHeader className="shrink-0">
-          <DialogTitle className="flex items-center gap-2">
-            <span className="font-mono">{op}</span>
-            <StatusBadge status={anyError ? "error" : "success"} />
-          </DialogTitle>
+          <div className="flex flex-wrap items-center gap-2 pr-8">
+            <DialogTitle className="flex items-center gap-2">
+              <span className="font-mono">{op}</span>
+              <StatusBadge status={anyError ? "error" : "success"} />
+            </DialogTitle>
+            <Button
+              variant="outline"
+              size="sm"
+              className="ml-auto"
+              onClick={() => setReloadKey((k) => k + 1)}
+              disabled={loading !== null}
+            >
+              <RefreshCw className={`w-4 h-4 mr-1 ${loading ? "animate-spin" : ""}`} />
+              {t("refresh")}
+            </Button>
+          </div>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
             <KindBreakdown rows={spans} t={t} />
             {llmSpans.length > 0 && (
@@ -676,7 +693,7 @@ function TraceDialog({
         )}
         <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[minmax(240px,5fr)_7fr] gap-4">
           <div className="overflow-y-auto md:border-r border-border md:pr-3 space-y-0.5">
-            {loading ? (
+            {loading === "initial" ? (
               <div className="py-4 flex flex-col items-center gap-2 text-sm text-muted-foreground">
                 <Spinner size="md" />
                 <span>{t("chartLoading")}</span>
