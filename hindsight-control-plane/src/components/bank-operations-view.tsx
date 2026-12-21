@@ -1188,6 +1188,7 @@ export function BankOperationsView({
                       key={selectedOperation.operation_id}
                       bankId={currentBank}
                       filter={{ operation_id: selectedOperation.operation_id }}
+                      live={selectedLive}
                       keep={(entry) => {
                         // An older server ignores the filter and returns every request.
                         const ids = new Set([

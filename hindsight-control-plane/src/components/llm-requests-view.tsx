@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, type ReactNode } from "react";
+import { useState, useEffect, useCallback, useRef, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import { bankRoute } from "@/lib/bank-url";
@@ -704,6 +704,8 @@ function TraceDialog({
   );
 }
 
+const TRACE_RUNS_POLL_MS = 3000;
+
 interface TraceRun {
   traceId: string;
   entry: LLMRequestEntry;
@@ -718,63 +720,74 @@ interface TraceRun {
  * The operation runs (traces) matching a filter, each opening the trace dialog.
  * Renders nothing when there are none, so `wrap` (a card around the list) only
  * shows when there is data. `keep` drops rows client-side: a server that does not
- * know a filter ignores it and returns every request.
+ * know a filter ignores it and returns every request. `live` re-reads the list
+ * while the calls are still being made, e.g. for a running operation.
  */
 export function TraceRuns({
   bankId,
   filter,
   keep,
+  live = false,
   wrap,
 }: {
   bankId: string;
   filter: { document_id?: string; operation_id?: string };
   keep?: (entry: LLMRequestEntry) => boolean;
+  live?: boolean;
   wrap: (list: ReactNode) => ReactNode;
 }) {
   const t = useTranslations("llmRequestsView");
   const [runs, setRuns] = useState<TraceRun[]>([]);
   const [dialogEntry, setDialogEntry] = useState<LLMRequestEntry | null>(null);
   const { document_id, operation_id } = filter;
+  // Read at fetch time, so a poll uses the caller's latest filter.
+  const keepRef = useRef(keep);
+  useEffect(() => {
+    keepRef.current = keep;
+  });
 
+  // Runs on `live` turning off too: one last read picks up the final calls.
   useEffect(() => {
     let cancelled = false;
-    client
-      .listLLMRequests(bankId, { document_id, operation_id, group: true, limit: 50 })
-      .then((data) => {
-        if (cancelled) return;
-        const byTrace = new Map<string, LLMRequestEntry[]>();
-        for (const it of (data.items || []).filter(keep ?? (() => true))) {
-          const key = it.trace_id || it.id;
-          if (!byTrace.has(key)) byTrace.set(key, []);
-          byTrace.get(key)!.push(it);
-        }
-        const list = [...byTrace.entries()].map(([traceId, rows]): TraceRun => {
-          const starts = rows.map((r) => r.started_at).filter((v): v is string => !!v);
-          const ends = rows.map((r) => r.ended_at).filter((v): v is string => !!v);
-          const start = starts.sort()[0] ?? null;
-          const end = ends.sort().at(-1) ?? null;
-          return {
-            traceId,
-            entry: rows[0],
-            calls: rows.length,
-            tokens: rows.reduce((s, r) => s + (r.total_tokens ?? 0), 0),
-            durationMs: start && end ? new Date(end).getTime() - new Date(start).getTime() : 0,
-            status: rows.some((r) => r.status === "error") ? "error" : "success",
-            start,
-          };
+    const load = () =>
+      client
+        .listLLMRequests(bankId, { document_id, operation_id, group: true, limit: 50 })
+        .then((data) => {
+          if (cancelled) return;
+          const byTrace = new Map<string, LLMRequestEntry[]>();
+          for (const it of (data.items || []).filter(keepRef.current ?? (() => true))) {
+            const key = it.trace_id || it.id;
+            if (!byTrace.has(key)) byTrace.set(key, []);
+            byTrace.get(key)!.push(it);
+          }
+          const list = [...byTrace.entries()].map(([traceId, rows]): TraceRun => {
+            const starts = rows.map((r) => r.started_at).filter((v): v is string => !!v);
+            const ends = rows.map((r) => r.ended_at).filter((v): v is string => !!v);
+            const start = starts.sort()[0] ?? null;
+            const end = ends.sort().at(-1) ?? null;
+            return {
+              traceId,
+              entry: rows[0],
+              calls: rows.length,
+              tokens: rows.reduce((s, r) => s + (r.total_tokens ?? 0), 0),
+              durationMs: start && end ? new Date(end).getTime() - new Date(start).getTime() : 0,
+              status: rows.some((r) => r.status === "error") ? "error" : "success",
+              start,
+            };
+          });
+          list.sort((a, b) => (b.start || "").localeCompare(a.start || ""));
+          setRuns(list);
+        })
+        .catch(() => {
+          // Tracing may be disabled or the endpoint unavailable: stay hidden.
         });
-        list.sort((a, b) => (b.start || "").localeCompare(a.start || ""));
-        setRuns(list);
-      })
-      .catch(() => {
-        // Tracing may be disabled or the endpoint unavailable: stay hidden.
-      });
+    load();
+    const timer = live ? setInterval(load, TRACE_RUNS_POLL_MS) : undefined;
     return () => {
       cancelled = true;
+      clearInterval(timer);
     };
-    // `keep` is a filter over the same rows; re-fetching when its identity changes is not needed.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bankId, document_id, operation_id]);
+  }, [bankId, document_id, operation_id, live]);
 
   if (runs.length === 0) return null;
 
