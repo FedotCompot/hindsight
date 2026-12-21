@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * A running operation's details pick up the model calls it makes after they opened,
+ * A processing operation's details pick up the model calls it makes after they opened,
  * and a call's trace links back to the operation on the Operations tab.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -90,6 +90,40 @@ describe("BankOperationsView model calls of a running operation", () => {
 
     expect(await screen.findByText("modelCalls")).toBeTruthy();
     expect(screen.getByText(/runSummary \{"calls":1,"tokens":"100"/)).toBeTruthy();
+  });
+
+  it("does not look for calls while the operation is pending", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    operationStatus = "pending";
+    recorded = [call];
+    render(<BankOperationsView />);
+
+    await waitFor(() => expect(getOperationStatus).toHaveBeenCalled());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9000);
+    });
+    expect(listLLMRequests).not.toHaveBeenCalled();
+    expect(screen.queryByText("modelCalls")).toBeNull();
+  });
+
+  it("lists the calls once a pending operation starts processing", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    operationStatus = "pending";
+    render(<BankOperationsView />);
+    await waitFor(() => expect(getOperationStatus).toHaveBeenCalled());
+
+    operationStatus = "processing";
+    recorded = [call];
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(await screen.findByText(/runSummary \{"calls":1,"tokens":"100"/)).toBeTruthy();
+
+    recorded = [call, { ...call, id: "r2" }];
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(await screen.findByText(/runSummary \{"calls":2,"tokens":"200"/)).toBeTruthy();
   });
 
   it("stops re-reading the calls once the operation has ended", async () => {

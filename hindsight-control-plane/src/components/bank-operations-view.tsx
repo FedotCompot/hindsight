@@ -1182,31 +1182,36 @@ export function BankOperationsView({
                     </div>
                   )}
 
-                  {/* Model calls the operation's task made (a batch: its sub-batches'). */}
-                  {currentBank && !knowledgeBank && selectedOperation.operation_id && (
-                    <TraceRuns
-                      key={selectedOperation.operation_id}
-                      bankId={currentBank}
-                      filter={{ operation_id: selectedOperation.operation_id }}
-                      live={selectedLive}
-                      keep={(entry) => {
-                        // An older server ignores the filter and returns every request.
-                        const ids = new Set([
-                          selectedOperation.operation_id,
-                          ...(selectedOperation.child_operations ?? []).map((c) => c.operation_id),
-                        ]);
-                        return ids.has(String(entry.metadata?.operation_id ?? ""));
-                      }}
-                      wrap={(list) => (
-                        <div>
-                          <div className="text-sm font-medium text-muted-foreground mb-2">
-                            {t("modelCalls")}
+                  {/* Model calls the operation's task made (a batch: its sub-batches'). A pending one has made none yet. */}
+                  {currentBank &&
+                    !knowledgeBank &&
+                    selectedOperation.operation_id &&
+                    selectedOperation.status !== "pending" && (
+                      <TraceRuns
+                        key={selectedOperation.operation_id}
+                        bankId={currentBank}
+                        filter={{ operation_id: selectedOperation.operation_id }}
+                        live={selectedOperation.status === "processing"}
+                        keep={(entry) => {
+                          // An older server ignores the filter and returns every request.
+                          const ids = new Set([
+                            selectedOperation.operation_id,
+                            ...(selectedOperation.child_operations ?? []).map(
+                              (c) => c.operation_id
+                            ),
+                          ]);
+                          return ids.has(String(entry.metadata?.operation_id ?? ""));
+                        }}
+                        wrap={(list) => (
+                          <div>
+                            <div className="text-sm font-medium text-muted-foreground mb-2">
+                              {t("modelCalls")}
+                            </div>
+                            {list}
                           </div>
-                          {list}
-                        </div>
-                      )}
-                    />
-                  )}
+                        )}
+                      />
+                    )}
 
                   {/* Child Operations (for parent operations) */}
                   {selectedOperation.child_operations &&
