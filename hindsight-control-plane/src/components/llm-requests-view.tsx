@@ -647,7 +647,7 @@ function TraceDialog({
                     router.push(
                       bankRoute(
                         bankId,
-                        `?view=profile&bankConfigTab=general&operation=${encodeURIComponent(operationId)}`
+                        `?view=profile&bankConfigTab=operations&operation=${encodeURIComponent(operationId)}`
                       )
                     );
                   }}
